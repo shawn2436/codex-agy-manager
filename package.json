@@ -1,0 +1,98 @@
+{
+  "name": "codex-agy-manager",
+  "displayName": "Account Manager",
+  "description": "在 Linux（含 Remote SSH）管理 Codex 和 Antigravity (AGY) 账户、热切换与额度监控。",
+  "version": "0.1.0",
+  "publisher": "shawn2436",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "keywords": [
+    "vscode",
+    "codex",
+    "antigravity",
+    "agy",
+    "account-manager",
+    "quota",
+    "linux",
+    "remote-ssh"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shawn2436/codex-agy-manager.git"
+  },
+  "homepage": "https://github.com/shawn2436/codex-agy-manager#readme",
+  "bugs": {
+    "url": "https://github.com/shawn2436/codex-agy-manager/issues"
+  },
+  "engines": { "vscode": "^1.95.0" },
+  "categories": ["Other"],
+  "main": "./dist/extension.js",
+  "extensionKind": ["workspace", "ui"],
+  "activationEvents": ["onStartupFinished"],
+  "scripts": {
+    "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --platform=node --target=node20 --external:vscode --minify --legal-comments=eof",
+    "typecheck": "tsc --noEmit",
+    "package": "vsce package --no-dependencies",
+    "vscode:prepublish": "npm run build"
+  },
+  "contributes": {
+    "configuration": {
+      "title": "Account Manager",
+      "properties": {
+        "accountManager.codexRefreshIntervalMinutes": {
+          "type": "integer",
+          "default": 5,
+          "minimum": 0,
+          "description": "Codex 账户自动刷新间隔（分钟），0 表示仅手动刷新。"
+        },
+        "accountManager.agyRefreshIntervalMinutes": {
+          "type": "integer",
+          "default": 5,
+          "minimum": 0,
+          "description": "AGY 账户自动刷新间隔（分钟），0 表示仅手动刷新。"
+        },
+        "accountManager.agyOAuthClientId": {
+          "type": "string",
+          "default": "",
+          "description": "可选：覆盖 AGY Google OAuth Client ID（留空则自动从本机已安装的 agy/Antigravity 读取）。"
+        },
+        "accountManager.agyOAuthClientSecret": {
+          "type": "string",
+          "default": "",
+          "description": "可选：覆盖 AGY Google OAuth Client Secret（留空则自动从本机已安装的 agy/Antigravity 读取）。"
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "accountManager", "title": "Account Manager", "icon": "assets/accounts.svg" }
+      ]
+    },
+    "views": {
+      "accountManager": [
+        { "id": "accountManager.main", "name": "账户列表", "type": "webview" }
+      ]
+    },
+    "commands": [
+      { "command": "accountManager.codex.add", "title": "添加 Codex 账户", "icon": "$(add)" },
+      { "command": "accountManager.agy.add", "title": "添加 AGY 账户", "icon": "$(add)" },
+      { "command": "accountManager.codex.import", "title": "导入当前 Codex 账户", "icon": "$(cloud-download)" },
+      { "command": "accountManager.agy.import", "title": "保存当前 AGY 账户", "icon": "$(cloud-download)" },
+      { "command": "accountManager.refreshAll", "title": "刷新全部账户额度", "icon": "$(refresh)" },
+      { "command": "accountManager.setRefreshInterval", "title": "设置自动刷新频率", "icon": "$(clock)" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "accountManager.refreshAll", "when": "view == accountManager.main", "group": "navigation@1" },
+        { "command": "accountManager.setRefreshInterval", "when": "view == accountManager.main", "group": "navigation@2" }
+      ]
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/vscode": "~1.95.0",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}
