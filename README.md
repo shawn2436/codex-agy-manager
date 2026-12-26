@@ -20,7 +20,8 @@
   <a href="#配置项">配置项</a> ·
   <a href="#隐私与安全">隐私与安全</a> ·
   <a href="#界面预览">界面预览</a> ·
-  <a href="#常见问题">常见问题</a>
+  <a href="#常见问题">常见问题</a> ·
+  <a href="#模块职责">模块职责</a>
 </p>
 
 </div>
@@ -33,13 +34,13 @@
 | :--- | :---: | :---: | :--- |
 | **OAuth 登录添加** | ✅ | ✅ | 本地临时回环端口完成官方 OAuth 授权并自动续期 |
 | **导入当前账户** | ✅ | ✅ | 一键导入 `~/.codex/auth.json` 或本机已登录 AGY 账户 |
-| **多账户切换** | ✅ | ✅ | Codex 原子写入 `auth.json`；AGY 同步状态库、凭据与本地 RPC 热切 |
+| **多账户切换** | ✅ | ✅ | Codex 原子写入 `auth.json`，AGY 同步状态库与凭据并核对当前窗口的邮箱 |
 | **分段弧形仪表盘** | ✅ | ✅ | 展示 `5h` / `7d` 剩余额度与重置倒计时，色阶随余量自动切换 |
 | **状态栏 + 悬停明细** | ✅ | ✅ | 底部精简常驻 `Codex` 与 `Gemini` 额度，点击即可一键全量刷新 |
 | **独立定时刷新** | ✅ | ✅ | 双平台独立配置手动 / `5m` / `10m` / `30m` / `60m` 自动轮询 |
 
-- **常驻体验**：可直接拖至 VS Code 右侧**辅助侧边栏**常驻，多窗口与 Remote SSH 共享同一份本地账户存储。
-- **极简轻量**：零运行时第三方依赖，单文件打包仅 ~63 KB，仓库不含任何硬编码密钥。
+- 可将面板拖到 VS Code 右侧的**辅助侧边栏**。同一主机、同一用户的窗口共享账户列表。Remote SSH 使用远端扩展宿主的存储。
+- 扩展打包为单个 JavaScript 文件，无运行时 npm 依赖。
 
 ---
 
@@ -51,6 +52,7 @@
 | 依赖 | 必需 | 用途 |
 | :--- | :---: | :--- |
 | **VS Code** `>= 1.95.0` | 是 | 扩展运行宿主 |
+| **flock**（util-linux） | 是 | 协调多个窗口的账户和凭据写入 |
 | **Python 3**（`python3` 在 `PATH` 中） | 是 | 安全读写 `state.vscdb` SQLite 状态库 |
 | **本机 `agy` 或 Antigravity** | 推荐 | 自动读取 AGY 公开 OAuth 客户端配置（也可在设置中手动覆盖） |
 | **libsecret-tools**（`secret-tool`） | 可选 | 同步 Linux 桌面密钥环中的 AGY 凭据 |
@@ -61,35 +63,29 @@
 
 ### 方式一：下载 Release 预构建包（推荐）
 
-从 [GitHub Releases](https://github.com/shawn2436/codex-agy-manager/releases) 下载最新的 `codex-agy-manager-*.vsix` 并安装：
+从 [GitHub Releases](https://github.com/shawn2436/codex-agy-manager/releases) 下载 VSIX。在 VS Code 命令面板执行 `Extensions: Install from VSIX...`，选择刚下载的文件。也可以在下载目录执行以下命令，将文件名换成实际版本。
 
 ```bash
-code --install-extension codex-agy-manager-*.vsix --force
+code --install-extension ./codex-agy-manager-0.1.1.vsix --force
 ```
 
-<details>
-<summary><b>Remote SSH 远端终端直接安装到当前窗口</b></summary>
-
-```bash
-VSCODE_IPC_HOOK_CLI=$(ls -t /run/user/$(id -u)/vscode-ipc-*.sock | head -n 1) \
-  code --install-extension ./codex-agy-manager-*.vsix --force
-```
-
-</details>
+Remote SSH 用户请在目标窗口的集成终端中指定远端 VSIX 路径。更新已启用的扩展后，保存工作并执行 `Developer: Reload Window`。
 
 ### 方式二：从源码构建
 
-需要 Node.js `>= 20`：
+在已安装 Node.js `>= 20` 的 Linux 环境中执行以下命令。
 
 ```bash
 git clone https://github.com/shawn2436/codex-agy-manager.git
 cd codex-agy-manager
-npm install
+npm ci
 npm run typecheck
-npm run build
+npm test
 npm run package
-code --install-extension codex-agy-manager-*.vsix --force
+code --install-extension "dist/codex-agy-manager-$(node -p 'require("./package.json").version').vsix" --force
 ```
+
+`npm run package` 会自动构建扩展。侧栏样式随 JavaScript 一起打包，生成的 VSIX 位于 `dist/`。只需编译时运行 `npm run build`。
 
 ---
 
@@ -105,7 +101,14 @@ code --install-extension codex-agy-manager-*.vsix --force
 | `↓` | 直接导入本机当前已登录的 Codex / AGY 账户 |
 | `↻` | 立即刷新该平台下全部账户（或单张卡片）的额度快照 |
 | `⏱` | 独立设置该平台的自动刷新频率（手动 / 5m / 10m / 30m / 60m） |
-| `⇄ 切换` | 切换至目标账户（AGY 会自动重启本地后端并校验生效邮箱） |
+| `⇄ 切换` | 切换至目标账户，AGY 只尝试热切当前窗口能确认归属的唯一后端 |
+| `⋯` | 设置或清空卡片备注，或在同一平台内上移、下移账户 |
+
+手动模式仅在点击刷新或执行刷新命令时查询额度。启动、展开面板、添加和切换账户时仍会读取本地登录状态。面板每分钟检查一次本地账户列表和 Codex 当前身份，在其他窗口切换 Codex 后可自动同步显示。倒计时在面板内更新，不会触发额度请求。
+
+重复导入同一账户会保留备注、顺序和额度。Codex 同一邮箱下有不同工作区 ID 时分别保存。多个窗口同时续期同一账户会共用新凭据，其他账户可以独立续期。
+
+刷新失败时，卡片会显示原因。如果有上次成功的额度，会同时显示更新时间，状态栏以“旧”标记。悬停卡片标题可查看原始账户名。
 
 ### 命令面板（`Ctrl+Shift+P`）
 
@@ -131,7 +134,9 @@ code --install-extension codex-agy-manager-*.vsix --force
 
 ## 隐私与安全
 
-- **纯本地存储**：账户与令牌仅保存在本机 `${XDG_CONFIG_HOME:-~/.config}/account-manager/store.json`，目录权限 `0700`、文件权限 `0600`，写入全程通过临时文件原子替换。
+- 扩展将账户与令牌保存在 `${XDG_CONFIG_HOME:-~/.config}/account-manager/store.json`。新建目录权限为 `0700`，文件权限为 `0600`。文件包含明文凭据，请勿分享。
+- 每次修改都在加锁后重新读取并原子替换文件。发现 JSON 损坏或结构异常时停止写入。修复文件后请重载窗口。
+- 切换或续期还可能更新 Codex 的 `auth.json`、AGY 的 `state.vscdb`、本地凭据文件及 Linux 密钥环。扩展的写锁只协调使用该锁的窗口。
 - **零中转、零遥测**：仅与 OpenAI / Google 官方认证及额度接口和本机回环地址（`127.0.0.1`）通信，不向任何第三方上传数据。
 - **零硬编码密钥**：代码仓库不含任何 Google OAuth 密钥，运行时按需从本机已安装的 AGY 客户端二进制流式提取，或由用户通过设置项自行指定。
 
@@ -150,7 +155,7 @@ code --install-extension codex-agy-manager-*.vsix --force
 <details>
 <summary><b>1. AGY 切换后提示需要 Reload Window 怎么办？</b></summary>
 
-扩展在写入 `state.vscdb` 与 Linux 凭据后会通过本地 RPC 重启后端，并在 4 秒内轮询核对邮箱。若当前编辑器或后端响应较慢未能及时完成热切，点击提示中的 **Reload Window** 即可生效。
+扩展写入状态库和 Linux 凭据后，仅对当前宿主唯一的直属后端请求刷新或重启，并核对邮箱。其他窗口的会话只用于查询额度。若无法确定归属，或未能确认切换，请保存工作后点击 **Reload Window**，再核对生效邮箱。
 
 </details>
 
@@ -165,23 +170,39 @@ code --install-extension codex-agy-manager-*.vsix --force
 
 ---
 
-## 项目结构
+## 模块职责
 
 ```text
 codex-agy-manager/
 ├── src/
-│   ├── extension.ts            # 扩展入口、命令注册与生命周期管理
-│   ├── views.ts                # 侧边栏 Webview 仪表盘与状态栏渲染
-│   ├── scheduler.ts            # 平台并发队列与独立定时刷新调度
-│   ├── store.ts                # 本地 0600 原子存储与数据迁移
-│   ├── shared.ts               # 共享类型、HTTP/JWT 工具与 OAuth 回调
-│   └── providers/
-│       ├── codex.ts            # Codex OAuth、auth.json 读写与额度解析
-│       ├── agy.ts              # AGY 账户管理、切换编排与额度汇总
-│       ├── agyStorage.ts       # state.vscdb、Linux 凭据与 OAuth 客户端提取
-│       └── agyHub.ts           # Linux /proc 后端探测与本地 RPC 热切
-├── assets/                     # 扩展图标、活动栏图标与界面预览图
-└── .github/workflows/          # CI 检查与 Tag 自动发布 VSIX 工作流
+│   ├── extension.ts            # 扩展入口、命令与界面更新
+│   ├── scheduler.ts            # 刷新调度、并发去重与批量保存
+│   ├── store.ts                # 账户存储、跨窗口写锁与旧数据迁移
+│   ├── shared.ts               # 公共类型、JSON、JWT 与时间解析
+│   ├── http.ts                 # HTTP 请求、超时与错误处理
+│   ├── oauth.ts                # 本地授权回调与取消登录
+│   ├── providers/
+│   │   ├── codex/
+│   │   │   ├── provider.ts     # 登录、导入、切换与续期
+│   │   │   ├── auth.ts         # 身份识别与 auth.json 读写
+│   │   │   └── quota.ts        # 限额窗口与余额解析
+│   │   └── agy/
+│   │       ├── provider.ts     # 登录、导入、切换与续期
+│   │       ├── environment.ts  # 编辑器、扩展与进程识别
+│   │       ├── hub.ts          # 本机后端探测、RPC 与切换确认
+│   │       ├── quota.ts        # 本地与上游额度合并
+│   │       ├── state.ts        # state.vscdb 读写与状态编解码
+│   │       ├── credentials.ts  # Linux 凭据文件与密钥环
+│   │       └── oauthClient.ts  # OAuth 客户端配置
+│   └── ui/
+│       ├── sidebar.ts          # 侧栏卡片、倒计时与按钮交互
+│       ├── sidebar.css         # 侧栏样式
+│       ├── status.ts           # 状态栏与悬停明细
+│       └── format.ts           # 额度与时间格式
+├── tests/                      # 共享测试环境及按模块划分的回归测试
+├── assets/                     # 图标与界面预览
+├── dist/                       # 本地生成的扩展脚本和 VSIX
+└── .github/workflows/          # CI 检查与标签发布
 ```
 
 ---

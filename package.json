@@ -2,7 +2,7 @@
   "name": "codex-agy-manager",
   "displayName": "Account Manager",
   "description": "在 Linux（含 Remote SSH）管理 Codex 和 Antigravity (AGY) 账户、热切换与额度监控。",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "shawn2436",
   "license": "MIT",
   "icon": "assets/icon.png",
@@ -27,12 +27,14 @@
   "engines": { "vscode": "^1.95.0" },
   "categories": ["Other"],
   "main": "./dist/extension.js",
+  "files": ["dist/extension.js", "assets/**", "LICENSE"],
   "extensionKind": ["workspace", "ui"],
   "activationEvents": ["onStartupFinished"],
   "scripts": {
-    "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --platform=node --target=node20 --external:vscode --minify --legal-comments=eof",
+    "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --loader:.css=text --platform=node --target=node20 --external:vscode --minify --legal-comments=eof",
     "typecheck": "tsc --noEmit",
-    "package": "vsce package --no-dependencies",
+    "test": "node --test tests/*.test.cjs",
+    "package": "vsce package --no-dependencies --out dist/",
     "vscode:prepublish": "npm run build"
   },
   "contributes": {

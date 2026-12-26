@@ -5,14 +5,15 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import * as vscode from "vscode";
-import { object, string, type Json } from "../shared";
-import { isAgyIde } from "./agyStorage";
+import { object, string, type Json } from "../../shared";
+import { agyExtension, isAgyIde, isAgyProcess } from "./environment";
 
 const service = "exa.language_server_pb.LanguageServerService";
 
 interface Backend {
   pid: number;
   ppid: number;
+  started: string;
   name: "agy" | "language_server";
   executable: string;
   args: string[];
@@ -27,6 +28,13 @@ interface Session {
   extensionCsrf?: string;
 }
 
+interface LiveSession {
+  session: Session;
+  status: Json;
+}
+
+export type AgySessions = Map<string, LiveSession>;
+
 function option(args: string[], name: string): string | undefined {
   const index = args.findIndex((arg) => arg === name || arg.startsWith(`${name}=`));
   if (index === -1) return undefined;
@@ -38,27 +46,37 @@ function validPort(raw: string | undefined): number | undefined {
   return Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
 }
 
-async function backends(): Promise<Backend[]> {
-  const processes = await readdir("/proc");
+async function childProcesses(): Promise<string[]> {
+  const tasks = `/proc/${process.pid}/task`;
+  const threads = await readdir(tasks);
+  const children = await Promise.all(threads.map((thread) => readFile(join(tasks, thread, "children"), "utf8")));
+  return children.join(" ").trim().split(/\s+/);
+}
+
+async function backends(includeAll = false): Promise<Backend[]> {
+  const processes = includeAll ? await readdir("/proc") : await childProcesses();
   const uid = process.getuid?.();
   const candidates = await Promise.all(processes.filter((entry) => /^\d+$/.test(entry)).map(async (entry) => {
     const path = `/proc/${entry}`;
     try {
       if ((await stat(path)).uid !== uid) return undefined;
       const name = (await readFile(join(path, "comm"), "utf8")).trim();
-      if (name !== "agy" && !name.startsWith("agy-") && !name.startsWith("language_server")) return undefined;
+      if (!isAgyProcess(name)) return undefined;
       const executable = await readlink(join(path, "exe"));
       const statText = await readFile(join(path, "stat"), "utf8");
       const closeParen = statText.lastIndexOf(")");
-      const ppid = closeParen === -1 ? 0 : Number(statText.slice(closeParen + 2).trim().split(/\s+/)[1]) || 0;
+      const fields = statText.slice(closeParen + 2).trim().split(/\s+/);
+      const ppid = Number(fields[1]);
+      const started = fields[19];
+      if (!includeAll && ppid !== process.pid) return undefined;
       const files = await readFile(join(path, "cmdline"), "utf8");
       const args = files.split("\0").filter(Boolean);
       const binary = basename(executable);
-      if (/^language_server(?:$|[_-])/.test(binary)) {
-        return { pid: Number(entry), ppid, name: "language_server" as const, executable, args };
+      if (/^language_server(?:$|[._ -])/.test(binary)) {
+        return { pid: Number(entry), ppid, started, name: "language_server" as const, executable, args };
       }
-      if (/^agy(?:$|[_-])/.test(binary) && option(args, "--hub-port")) {
-        return { pid: Number(entry), ppid, name: "agy" as const, executable, args };
+      if (/^agy(?:$|[._ -])/.test(binary) && option(args, "--hub-port")) {
+        return { pid: Number(entry), ppid, started, name: "agy" as const, executable, args };
       }
     } catch {
       return undefined;
@@ -68,22 +86,20 @@ async function backends(): Promise<Backend[]> {
 
   const hostDir = dirname(process.execPath);
   const workspaceDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  const extensionPath = (vscode.extensions.getExtension("google.google-antigravity") ??
-    vscode.extensions.getExtension("google.antigravity"))?.extensionPath;
+  const extensionPath = agyExtension()?.extensionPath;
   function score(candidate: Backend): number {
     const belongsTo = (directory: string) => {
       const path = relative(directory, candidate.executable);
       return path !== ".." && !path.startsWith("../");
     };
     const matchesWorkspace = workspaceDir && option(candidate.args, "--add-dir") === workspaceDir ? 5 : 0;
-    return (belongsTo(hostDir) || (extensionPath && belongsTo(extensionPath)) ? 10 : 0) +
+    return (candidate.ppid === process.pid ? 20 : 0) +
+      (belongsTo(hostDir) || (extensionPath && belongsTo(extensionPath)) ? 10 : 0) +
       matchesWorkspace +
       (candidate.name === (isAgyIde() ? "language_server" : "agy") ? 1 : 0);
   }
   const valid = candidates.filter((candidate): candidate is Backend => candidate !== undefined);
-  const owned = valid.filter((c) => c.ppid === process.pid || c.ppid === process.ppid);
-  const pool = owned.length ? owned : valid;
-  return pool.sort((a, b) => score(b) - score(a) || b.pid - a.pid);
+  return valid.sort((a, b) => score(b) - score(a) || b.pid - a.pid);
 }
 
 async function listeningPorts(pid: number): Promise<number[]> {
@@ -189,28 +205,21 @@ export function statusEmail(status: Json): string | undefined {
 }
 
 export class AgyHub {
-  private cached?: Session;
+  private cached?: { started: string; session: Session };
 
-  async current(): Promise<{ session: Session; status: Json } | undefined> {
+  async current(): Promise<LiveSession | undefined> {
     const list = await backends().catch(() => []);
-    if (this.cached && list[0]?.pid === this.cached.pid) {
-      const status = await this.status(this.cached).catch(() => undefined);
-      if (status) return { session: this.cached, status };
-      this.cached = undefined;
-    }
-
-    for (const backend of list) {
-      const hit = await this.probeBackend(backend);
-      if (hit) {
-        this.cached = hit.session;
-        return hit;
-      }
-    }
-    this.cached = undefined;
-    return undefined;
+    if (list.length !== 1) return undefined;
+    return this.probeBackend(list[0]);
   }
 
-  private async probeBackend(backend: Backend): Promise<{ session: Session; status: Json } | undefined> {
+  private async probeBackend(backend: Backend): Promise<LiveSession | undefined> {
+    if (backend.ppid === process.pid && this.cached?.session.pid === backend.pid && this.cached.started === backend.started) {
+      const { session } = this.cached;
+      const status = await this.status(session).catch(() => undefined);
+      if (status) return { session, status };
+      this.cached = undefined;
+    }
     const ports = await listeningPorts(backend.pid).catch((): number[] => []);
     const hubPort = validPort(option(backend.args, "--hub-port"));
     const httpsPort = validPort(option(backend.args, "--https_server_port"));
@@ -232,7 +241,21 @@ export class AgyHub {
       }
       return undefined;
     }));
-    return probes.find((probe) => probe !== undefined);
+    const hit = probes.find((probe) => probe !== undefined);
+    if (hit && backend.ppid === process.pid) this.cached = { started: backend.started, session: hit.session };
+    return hit;
+  }
+
+  async sessions(): Promise<AgySessions> {
+    const list = await backends(true).catch(() => []);
+    const hits = await Promise.all(list.map((backend) => this.probeBackend(backend)));
+    const result: AgySessions = new Map();
+    for (const hit of hits) {
+      if (!hit) continue;
+      const address = statusEmail(hit.status);
+      if (address && !result.has(address)) result.set(address, hit);
+    }
+    return result;
   }
 
   async verify(session: Session, email: string): Promise<boolean> {
@@ -240,14 +263,14 @@ export class AgyHub {
   }
 
   async quota(session: Session): Promise<Json> {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (const forceRefresh of [true, false]) {
       try {
-        const res = await rpc(session, "RetrieveUserQuotaSummary", { forceRefresh: true }, 5000);
+        const res = await rpc(session, "RetrieveUserQuotaSummary", { forceRefresh }, forceRefresh ? 8000 : 3000);
         if (Object.keys(object(res.response)).length > 0) return res;
       } catch {
-        if (attempt === 1) throw new Error("AGY 本地额度查询失败。");
+        if (!forceRefresh) throw new Error("AGY 本地额度查询失败。");
       }
-      if (attempt === 0) await delay(500);
+      if (forceRefresh) await delay(300);
     }
     return {};
   }
@@ -256,33 +279,20 @@ export class AgyHub {
     return rpc(session, "GetHubOAuthAccessToken");
   }
 
-  async synchronize(email: string, before?: Awaited<ReturnType<AgyHub["current"]>>): Promise<boolean> {
+  async synchronize(email: string): Promise<boolean> {
     const list = await backends().catch(() => []);
-    const activeSessions = (await Promise.all(list.map((b) => this.probeBackend(b))))
-      .filter((item): item is { session: Session; status: Json } => item !== undefined);
-    const primary = activeSessions[0] ?? before;
-    if (!primary) return false;
-
-    const stale = activeSessions.filter((item) => statusEmail(item.status) !== email);
-    if (stale.length === 0 && await this.verify(primary.session, email)) return true;
-
-    const targets = stale.length ? stale : [primary];
-    const isLsp = list.some((b) => b.pid === primary.session.pid && b.name === "language_server");
-    if (isLsp) {
-      await Promise.all(targets.map((item) => rpc(item.session, "Restart", {}, 2000).catch(() => undefined)));
-    } else {
-      for (const item of targets) {
-        try {
-          process.kill(item.session.pid, "SIGTERM");
-        } catch {
-          continue;
-        }
-      }
-      await delay(250);
-      void this.syncEditor();
-    }
+    if (list.length !== 1) return false;
+    const backend = list[0];
+    const current = await this.probeBackend(backend);
+    if (!current || !statusEmail(current.status)) return false;
+    if (statusEmail(current.status) === email) return true;
 
     this.cached = undefined;
+    if (backend.name === "language_server") {
+      await rpc(current.session, "Restart", {}, 2000).catch(() => undefined);
+    } else {
+      void this.syncEditor();
+    }
     const deadline = Date.now() + 4000;
     do {
       await delay(250);
